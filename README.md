@@ -115,9 +115,11 @@ Endpoints:
 
 ## Connect from ChatGPT.com
 
-For ChatGPT Business developer mode, keep this service private and connect the local `/mcp` endpoint through **Secure MCP Tunnel**. This avoids putting a GitHub write token on a public unauthenticated service.
+For ChatGPT Business developer mode, keep this service private on loopback and connect the local `/mcp` endpoint through OpenAI's **Secure MCP Tunnel** (`tunnel-client`). This avoids exposing a public endpoint or putting a GitHub write token behind an unauthenticated URL.
 
-If this server is later deployed as a public HTTPS MCP endpoint, add OAuth 2.1 resource-server authentication before doing so. Do not use `MCP_TRUSTED_PROXY=true` by itself as an authentication mechanism.
+If this server is deployed on a non-loopback host, it fails closed unless both `MCP_TRUSTED_PROXY=true` and `MCP_AUTH_MODE=oauth2` are configured (`MCP_OAUTH_ISSUER`, `MCP_OAUTH_AUDIENCE`, `MCP_OAUTH_JWKS_URI`, `MCP_OAUTH_ALLOWED_SUBJECTS`, `MCP_OAUTH_REQUIRED_SCOPES`). `MCP_TRUSTED_PROXY=true` and `Origin` checks alone are never accepted as authentication.
+
+See [docs/HANDON_OPERATIONS.md](docs/HANDON_OPERATIONS.md) for the full Secure MCP Tunnel setup, OAuth 2.1 resource-server settings, secret separation, Git Fleet exact-candidate verification contract, and rollback/revocation runbook.
 
 ## Provision a target repository first
 

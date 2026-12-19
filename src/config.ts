@@ -31,6 +31,28 @@ export interface HandOnConfig {
   allowInsecureLocalhost: boolean;
 }
 
+export interface OAuthResourceServerConfig {
+  mode: "oauth2";
+  issuer: string;
+  audience: string;
+  jwksUri: string;
+  resourceUrl: string;
+  allowedSubjects: Set<string>;
+  requiredScopes: Set<string>;
+  clockSkewSeconds: number;
+  jwksCacheTtlMs: number;
+}
+
+export type McpAuthConfig = { mode: "none" } | OAuthResourceServerConfig;
+
+export interface ServerLimitsConfig {
+  maxSessions: number;
+  sessionIdleTtlMs: number;
+  sessionMaxTtlMs: number;
+  maxBodyBytes: number;
+  requestTimeoutMs: number;
+}
+
 export interface AppConfig {
   githubToken: string;
   allowedRepos: Set<string>;
@@ -40,6 +62,8 @@ export interface AppConfig {
   trustedProxy: boolean;
   routerRepository: string;
   routerWorkflowPath: string;
+  auth: McpAuthConfig;
+  limits: ServerLimitsConfig;
   handOn: HandOnConfig | null;
 }
 
@@ -279,6 +303,149 @@ function loadHandOnConfig(
   };
 }
 
+function validateHttpsUrl(raw: string | undefined, name: string, allowLoopbackHttp = false): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) {
+    throw new Error(`${name} is required`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`${name} must be a valid URL`);
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error(`${name} must not include credentials, query strings, or fragments`);
+  }
+  if (parsed.protocol === "https:") {
+    return trimmed.replace(/\/+$/, "");
+  }
+  if (
+    allowLoopbackHttp &&
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
+  ) {
+    return trimmed.replace(/\/+$/, "");
+  }
+  throw new Error(`${name} must use https://`);
+}
+
+function loadMcpAuthConfig(env: NodeJS.ProcessEnv, host: string): McpAuthConfig {
+  const modeRaw = (env.MCP_AUTH_MODE ?? "none").trim().toLowerCase();
+  if (modeRaw !== "none" && modeRaw !== "oauth2") {
+    throw new Error("MCP_AUTH_MODE must be 'none' or 'oauth2'");
+  }
+  if (modeRaw === "none") {
+    if (!isLoopbackHost(host)) {
+      throw new Error(
+        "refusing non-loopback bind without MCP_AUTH_MODE=oauth2; MCP_TRUSTED_PROXY and Origin validation alone are not authentication",
+      );
+    }
+    return { mode: "none" };
+  }
+
+  const allowLoopbackJwks = env.MCP_OAUTH_ALLOW_INSECURE_LOCALHOST === "true";
+  const issuer = validateHttpsUrl(env.MCP_OAUTH_ISSUER, "MCP_OAUTH_ISSUER", allowLoopbackJwks);
+  const audience = (env.MCP_OAUTH_AUDIENCE ?? "").trim();
+  if (!audience || /\s/.test(audience)) {
+    throw new Error("MCP_OAUTH_AUDIENCE is required when MCP_AUTH_MODE=oauth2");
+  }
+  const jwksUri = validateHttpsUrl(
+    env.MCP_OAUTH_JWKS_URI,
+    "MCP_OAUTH_JWKS_URI",
+    allowLoopbackJwks,
+  );
+  const resourceUrl = validateHttpsUrl(
+    env.MCP_OAUTH_RESOURCE_URL ?? audience,
+    "MCP_OAUTH_RESOURCE_URL",
+    allowLoopbackJwks,
+  );
+
+  const rawSubjects = splitCsv(env.MCP_OAUTH_ALLOWED_SUBJECTS);
+  if (rawSubjects.length === 0) {
+    throw new Error(
+      "MCP_OAUTH_ALLOWED_SUBJECTS must contain at least one explicit owner subject when MCP_AUTH_MODE=oauth2",
+    );
+  }
+  if (rawSubjects.includes("*")) {
+    throw new Error("MCP_OAUTH_ALLOWED_SUBJECTS does not support wildcard access");
+  }
+
+  const rawScopes = splitCsv(env.MCP_OAUTH_REQUIRED_SCOPES ?? "mcp:use");
+  if (rawScopes.length === 0 || rawScopes.includes("*")) {
+    throw new Error("MCP_OAUTH_REQUIRED_SCOPES must list explicit scope names");
+  }
+
+  const clockSkewSeconds = parseIntInRange(
+    env.MCP_OAUTH_CLOCK_SKEW_SECONDS,
+    30,
+    0,
+    300,
+    "MCP_OAUTH_CLOCK_SKEW_SECONDS",
+  );
+  const jwksCacheTtlMs = parseIntInRange(
+    env.MCP_OAUTH_JWKS_CACHE_TTL_MS,
+    300000,
+    5000,
+    3600000,
+    "MCP_OAUTH_JWKS_CACHE_TTL_MS",
+  );
+
+  return {
+    mode: "oauth2",
+    issuer,
+    audience,
+    jwksUri,
+    resourceUrl,
+    allowedSubjects: new Set(rawSubjects),
+    requiredScopes: new Set(rawScopes),
+    clockSkewSeconds,
+    jwksCacheTtlMs,
+  };
+}
+
+function loadServerLimits(env: NodeJS.ProcessEnv): ServerLimitsConfig {
+  const maxSessions = parseIntInRange(env.MCP_MAX_SESSIONS, 32, 1, 256, "MCP_MAX_SESSIONS");
+  const sessionIdleTtlMs = parseIntInRange(
+    env.MCP_SESSION_IDLE_TTL_MS,
+    1800000,
+    1000,
+    86400000,
+    "MCP_SESSION_IDLE_TTL_MS",
+  );
+  const sessionMaxTtlMs = parseIntInRange(
+    env.MCP_SESSION_MAX_TTL_MS,
+    28800000,
+    1000,
+    86400000,
+    "MCP_SESSION_MAX_TTL_MS",
+  );
+  if (sessionIdleTtlMs > sessionMaxTtlMs) {
+    throw new Error("MCP_SESSION_IDLE_TTL_MS must not exceed MCP_SESSION_MAX_TTL_MS");
+  }
+  const maxBodyBytes = parseIntInRange(
+    env.MCP_MAX_BODY_BYTES,
+    262144,
+    1024,
+    1048576,
+    "MCP_MAX_BODY_BYTES",
+  );
+  const requestTimeoutMs = parseIntInRange(
+    env.MCP_REQUEST_TIMEOUT_MS,
+    60000,
+    1000,
+    120000,
+    "MCP_REQUEST_TIMEOUT_MS",
+  );
+  return {
+    maxSessions,
+    sessionIdleTtlMs,
+    sessionMaxTtlMs,
+    maxBodyBytes,
+    requestTimeoutMs,
+  };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const githubToken = (env.GITHUB_TOKEN ?? "").trim();
   if (!githubToken) {
@@ -301,6 +468,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       "refusing non-loopback bind without MCP_TRUSTED_PROXY=true; use Secure MCP Tunnel or an authenticated reverse proxy",
     );
   }
+
+  const auth = loadMcpAuthConfig(env, host);
+  const limits = loadServerLimits(env);
 
   const port = Number.parseInt(env.PORT ?? "8787", 10);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -328,6 +498,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     trustedProxy,
     routerRepository,
     routerWorkflowPath,
+    auth,
+    limits,
     handOn,
   };
 }
