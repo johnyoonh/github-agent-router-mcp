@@ -158,3 +158,67 @@ test("handon accepts valid inventory_file and local_orca configurations", () => 
   assert.equal(localConfig.handOn.capabilitySource.mode, "local_orca");
   assert.equal(localConfig.handOn.brokerUrl, "http://127.0.0.1:8788");
 });
+
+test("non-loopback bind requires OAuth 2.1 in addition to MCP_TRUSTED_PROXY", () => {
+  assert.throws(
+    () =>
+      loadConfig({
+        GITHUB_TOKEN: "token",
+        ALLOWED_REPOS: "owner/repo",
+        HOST: "0.0.0.0",
+        MCP_TRUSTED_PROXY: "true",
+      }),
+    /MCP_AUTH_MODE=oauth2/,
+  );
+
+  const valid = loadConfig({
+    GITHUB_TOKEN: "token",
+    ALLOWED_REPOS: "owner/repo",
+    HOST: "0.0.0.0",
+    MCP_TRUSTED_PROXY: "true",
+    MCP_AUTH_MODE: "oauth2",
+    MCP_OAUTH_ISSUER: "https://issuer.example",
+    MCP_OAUTH_AUDIENCE: "https://mcp.example/mcp",
+    MCP_OAUTH_JWKS_URI: "https://issuer.example/.well-known/jwks.json",
+    MCP_OAUTH_ALLOWED_SUBJECTS: "user-owner-1",
+    MCP_OAUTH_REQUIRED_SCOPES: "mcp:use",
+  });
+  assert.equal(valid.auth.mode, "oauth2");
+  if (valid.auth.mode === "oauth2") {
+    assert.equal(valid.auth.issuer, "https://issuer.example");
+    assert.deepEqual([...valid.auth.allowedSubjects], ["user-owner-1"]);
+  }
+});
+
+test("oauth2 config rejects wildcard subjects, wildcard scopes, non-https issuer, and invalid session limits", () => {
+  const oauthBase: NodeJS.ProcessEnv = {
+    GITHUB_TOKEN: "token",
+    ALLOWED_REPOS: "owner/repo",
+    MCP_AUTH_MODE: "oauth2",
+    MCP_OAUTH_ISSUER: "https://issuer.example",
+    MCP_OAUTH_AUDIENCE: "https://mcp.example/mcp",
+    MCP_OAUTH_JWKS_URI: "https://issuer.example/.well-known/jwks.json",
+    MCP_OAUTH_ALLOWED_SUBJECTS: "user-owner-1",
+  };
+  assert.throws(
+    () => loadConfig({ ...oauthBase, MCP_OAUTH_ALLOWED_SUBJECTS: "*" }),
+    /wildcard/,
+  );
+  assert.throws(
+    () => loadConfig({ ...oauthBase, MCP_OAUTH_REQUIRED_SCOPES: "*" }),
+    /MCP_OAUTH_REQUIRED_SCOPES/,
+  );
+  assert.throws(
+    () => loadConfig({ ...oauthBase, MCP_OAUTH_ISSUER: "http://issuer.example" }),
+    /https:\/\//,
+  );
+  assert.throws(
+    () =>
+      loadConfig({
+        ...oauthBase,
+        MCP_SESSION_IDLE_TTL_MS: "50000",
+        MCP_SESSION_MAX_TTL_MS: "10000",
+      }),
+    /must not exceed/,
+  );
+});
