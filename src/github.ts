@@ -156,12 +156,14 @@ export class GitHubClient {
           defaultBranch,
         };
       }
-      return {
-        ready: false,
-        mode: "invalid",
-        defaultBranch,
-        reason: "router self-workflow is not bound to the local reusable workflow revision",
-      };
+      if (!text.startsWith(`${MANAGED_MARKER}\n`)) {
+        return {
+          ready: false,
+          mode: "invalid",
+          defaultBranch,
+          reason: "router self-workflow is not bound to the local reusable workflow revision",
+        };
+      }
     }
 
     if (!text.startsWith(`${MANAGED_MARKER}\n`)) {
