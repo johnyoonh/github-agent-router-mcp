@@ -94,6 +94,23 @@ export class GitHubClient {
     return this.request("GET", repository, "");
   }
 
+  async getBranchHeadSha(repository: string, branch: string): Promise<string> {
+    const trimmedBranch = branch.trim();
+    if (!trimmedBranch) {
+      throw new Error("branch name is required");
+    }
+    const encodedBranch = trimmedBranch.split("/").map(encodeURIComponent).join("/");
+    const data = await this.request<{ sha?: string }>(
+      "GET",
+      repository,
+      `/commits/${encodedBranch}`,
+    );
+    if (typeof data.sha !== "string" || !/^[0-9a-f]{40}$/i.test(data.sha)) {
+      throw new Error("unable to resolve branch head commit SHA");
+    }
+    return data.sha.toLowerCase();
+  }
+
   async getFileText(
     repository: string,
     path: string,
