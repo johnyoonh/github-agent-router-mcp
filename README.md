@@ -30,6 +30,8 @@ The MCP layer refuses to dispatch into a target repository unless the default br
 
 ## MCP tools
 
+### Jules lane (default)
+
 | Tool | Mutation | Purpose |
 | --- | --- | --- |
 | `router_delegate` | yes | Create a focused GitHub issue, then add `jules:run` so the GitHub Actions router owns dispatch. |
@@ -38,6 +40,16 @@ The MCP layer refuses to dispatch into a target repository unless the default br
 | `router_status` | no | Read harness readiness, labels, and a sanitized view of the latest router state. |
 
 There is deliberately no raw `approvePlan`, `createSession`, or `sendMessage` tool. Those would bypass the router state machine.
+
+### HandOn/Orca lane (opt-in, disabled by default)
+
+Registered only when `HANDON_ENABLED=true`. Calls the operator-pinned canonical `github_agent_router.orca_jobs` coordinator and configured Orca broker without requiring `.github/workflows/jules-router.yml` or touching Jules/GitHub Actions.
+
+| Tool | Mutation | Purpose |
+| --- | --- | --- |
+| `handon_plan` | no | Validate allowlisted repository, target, task class, open GitHub issue, current base SHA, Jules-lane mutual exclusion, fresh target capability inventory, and eligible non-paid route without launching. |
+| `handon_submit` | yes, idempotent | Re-verify scope, exact `baseSha`, open issue, fresh inventory, and Jules-lane mutual exclusion; sign and submit through the pinned coordinator with a stable caller `idempotencyKey`; return `jobId` and broker `state` only. |
+| `handon_status` | no | Read repository-scoped, sanitized queue/claim/launch/completion status from the broker, explicitly distinguishing worker completion from Git Fleet verification and merge/promotion. |
 
 ## Configuration
 
@@ -58,7 +70,33 @@ export ROUTER_REPOSITORY=johnyoonh/github-agent-router
 export ROUTER_WORKFLOW_PATH=.github/workflows/jules-router.yml
 ```
 
-`ALLOWED_REPOS` is mandatory and does not support wildcards.
+Optional HandOn/Orca lane (disabled by default; set `HANDON_ENABLED=true` to register `handon_*` tools):
+
+```bash
+export HANDON_ENABLED=true
+export HANDON_ALLOWED_REPOS=owner/repo
+export HANDON_ALLOWED_TARGETS=workstation-a
+export HANDON_ALLOWED_TASK_CLASSES=audit,docs
+export HANDON_BROKER_URL=https://broker.example
+export HANDON_BROKER_SUBMIT_TOKEN=replace-with-32-to-256-char-submit-token
+export HANDON_JOB_KEY_HEX=replace-with-64-plus-hex-char-signing-key
+export HANDON_ROUTES_PATH=/path/to/routes.json
+export HANDON_PYTHON_BIN=/path/to/python3
+export HANDON_COORDINATOR_PYTHONPATH=/path/to/github-agent-router/src
+
+# Configure exactly one target capability source (fail-closed; no silent fallback):
+export HANDON_INVENTORY_PATH=/path/to/inventory.json
+export HANDON_INVENTORY_MAX_AGE_SECONDS=900
+# OR for a locally colocated workstation coordinator:
+# export HANDON_ORCA_PATH=/path/to/orca
+
+# Optional bounds:
+export HANDON_DEFAULT_TTL_SECONDS=3600
+export HANDON_MAX_TTL_SECONDS=14400
+export HANDON_COMMAND_TIMEOUT_MS=30000
+```
+
+`ALLOWED_REPOS` is mandatory and does not support wildcards. `HANDON_ALLOWED_REPOS` must also be explicit (no wildcards) and a subset of `ALLOWED_REPOS`.
 
 The server binds to loopback by default. A non-loopback bind is rejected unless `MCP_TRUSTED_PROXY=true` is explicitly set. That override is intended only when an authenticated reverse proxy or equivalent trusted boundary is in front of the process.
 

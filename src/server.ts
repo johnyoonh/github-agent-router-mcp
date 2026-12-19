@@ -6,6 +6,8 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { loadConfig, type AppConfig } from "./config.js";
 import { GitHubClient } from "./github.js";
+import { HandOnFacade } from "./handon.js";
+import { SubprocessHandOnCoordinator } from "./handon-coordinator.js";
 import { createMcpServer } from "./mcp.js";
 import { RouterFacade } from "./router.js";
 
@@ -40,7 +42,15 @@ export function createHttpApp(config: AppConfig) {
   app.use(express.json({ limit: "1mb" }));
   app.use(originGuard(config));
 
-  const facade = new RouterFacade(new GitHubClient(config));
+  const github = new GitHubClient(config);
+  const facade = new RouterFacade(github);
+  const handOn = config.handOn
+    ? new HandOnFacade(
+        github,
+        new SubprocessHandOnCoordinator(config.handOn),
+        config.handOn,
+      )
+    : null;
   const sessions = new Map<string, SessionEntry>();
 
   app.get("/healthz", (_req, res) => {
@@ -71,7 +81,7 @@ export function createHttpApp(config: AppConfig) {
         return;
       }
 
-      const server = createMcpServer(facade);
+      const server = createMcpServer(facade, handOn);
       let initializedId: string | undefined;
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
